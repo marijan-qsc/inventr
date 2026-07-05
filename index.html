@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Barcode Inventar-Manager</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f7f6;
+            color: #333;
+            max-width: 800px;
+            margin: 40px auto;
+            padding: 20px;
+        }
+        h1 {
+            color: #2c3e50;
+            text-align: center;
+        }
+        .scanner-box {
+            background: #fff;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        input[type="text"] {
+            width: 80%;
+            padding: 12px;
+            font-size: 18px;
+            border: 2px solid #bdc3c7;
+            border-radius: 4px;
+            outline: none;
+            text-align: center;
+        }
+        input[type="text"]:focus {
+            border-color: #3498db;
+        }
+        .status-message {
+            margin-top: 15px;
+            font-weight: bold;
+            font-size: 1.1em;
+            height: 24px;
+        }
+        .success { color: #27ae60; }
+        .info { color: #2980b9; }
+        .danger { color: #c0392b; }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: #fff;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        th, td {
+            padding: 12px 15px;
+            text-align: left;
+        }
+        th {
+            background-color: #34495e;
+            color: #fff;
+        }
+        tr:nth-child(even) {
+            background-color: #f2f2f2;
+        }
+        .empty-notice {
+            text-align: center;
+            color: #7f8c8d;
+            font-style: italic;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>📦 Kassen-Inventar-System</h1>
+    
+    <div class="scanner-box">
+        <p><strong>Scanner-Bereitschaft:</strong> Scanne ein Produkt oder gib den Code manuell ein.</p>
+        <input type="text" id="barcode-input" placeholder="Hier scannen..." autofocus autocomplete="off">
+        <div id="status" class="status-message"></div>
+    </div>
+
+    <h2>Aktueller Lagerbestand</h2>
+    <table>
+        <thead>
+            <tr>
+                <th>Barcode</th>
+                <th>Anzahl</th>
+                <th>Letzte Änderung</th>
+            </tr>
+        </thead>
+        <tbody id="inventory-list">
+            </tbody>
+    </table>
+
+    <script>
+        let db;
+        const dbName = "InventarDB";
+        const storeName = "produkte";
+
+        // 1. Datenbank (IndexedDB) initialisieren
+        const request = indexedDB.open(dbName, 1);
+
+        request.onupgradeneeded = function(event) {
+            db = event.target.result;
+            db.createObjectStore(storeName, { keyPath: "barcode" });
+        };
+
+        request.onsuccess = function(event) {
+            db = event.target.result;
+            renderInventory(); // Tabelle beim Start laden
+        };
+
+        request.onerror = function(event) {
+            console.error("Datenbankfehler:", event.target.errorCode);
+        };
+
+        // Element-Referenzen
+        const barcodeInput = document.getElementById('barcode-input');
+        const statusDiv = document.getElementById('status');
+        const inventoryList = document.getElementById('inventory-list');
+
+        // Fokus automatisch halten (wichtig für Scanner)
+        document.addEventListener('click', () => barcodeInput.focus());
+
+        // 2. Barcode-Eingabe verarbeiten (Scanner simuliert 'Enter')
+        barcodeInput.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                const barcode = barcodeInput.value.trim();
+                if (barcode) {
+                    processBarcode(barcode);
+                }
+                barcodeInput.value = ''; // Feld für den nächsten Scan leeren
+            }
+        });
+
+        // 3. Logik: Einbuchen / Ausbuchen
+        function processBarcode(barcode) {
+            const transaction = db.transaction([storeName], "readwrite");
+            const store = transaction.objectStore(storeName);
+            const request = store.get(barcode);
+
+            request.onsuccess = function() {
+                const timestamp = new Date().toLocaleString('de-DE');
+                let item = request.result;
+
+                if (item) {
+                    // Artikel existiert bereits -> Ausbuchen (Menge verringern oder löschen)
+                    item.quantity -= 1;
+                    item.lastUpdated = timestamp;
+
+                    if (item.quantity <= 0) {
+                        // Wenn Menge 0 erreicht, aus DB entfernen
+                        store.delete(barcode);
+                        showStatus(`🔴 ${barcode} komplett ausgebucht (Bestand: 0)`, 'danger');
+                    } else {
+                        // Sonst Bestand aktualisieren
+                        store.put(item);
+                        showStatus(`📉 ${barcode} ausgebucht. Neuer Bestand: ${item.quantity}`, 'info');
+                    }
+                } else {
+                    // Artikel existiert noch nicht -> Neu einbuchen (Menge = 1)
+                    item = {
+                        barcode: barcode,
+                        quantity: 1,
+                        lastUpdated: timestamp
+                    };
+                    store.put(item);
+                    showStatus(`🟢 ${barcode} neu eingebucht! (Bestand: 1)`, 'success');
+                }
+            };
+
+            // Tabelle nach Transaktionsende neu zeichnen
+            transaction.oncomplete = function() {
+                renderInventory();
+            };
+        }
+
+        // 4. Statusnachricht anzeigen
+        function showStatus(text, className) {
+            statusDiv.textContent = text;
+            statusDiv.className = `status-message ${className}`;
+        }
+
+        // 5. Inventar-Tabelle aus der DB laden und anzeigen
+        function renderInventory() {
+            const transaction = db.transaction([storeName], "readonly");
+            const store = transaction.objectStore(storeName);
+            const request = store.getAll();
+
+            request.onsuccess = function() {
+                const items = request.result;
+                inventoryList.innerHTML = '';
+
+                if (items.length === 0) {
+                    inventoryList.innerHTML = `<tr><td colspan="3" class="empty-notice">Das Lager ist leer. Scanne ein Produkt!</td></tr>`;
+                    return;
+                }
+
+                items.forEach(item => {
+                    const row = document.createElement('tr');
+                    row.innerHTML = `
+                        <td><strong>${item.barcode}</strong></td>
+                        <td>${item.quantity}x</td>
+                        <td><small>${item.lastUpdated}</small></td>
+                    `;
+                    inventoryList.appendChild(row);
+                });
+            };
+        }
+    </script>
+</body>
+</html>
